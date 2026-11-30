@@ -6,12 +6,19 @@ INVENTARIO_JSON='null'
 
 # Média e pico do dia no sysstat (sar), pela coluna de nome $2 no comando $1.
 # $4 (opcional, HH:MM:SS): ignora as amostras a partir desse horário.
+# $5 (opcional): horários (segundos desde 00:00) com backup em andamento; ignora a amostra cujo
+# intervalo (os 10 min antes dela) teve backup, com 5 min de folga depois (a checagem do monitor).
 sar_media_pico() {
-  local opcao="$1" coluna="$2" inverter="${3:-nao}" ate="${4:-99:99:99}"
-  S_TIME_FORMAT=ISO LC_ALL=C sar "$opcao" 2>/dev/null | awk -v col="$coluna" -v inv="$inverter" -v opc="$opcao" -v ate="$ate" '
+  local opcao="$1" coluna="$2" inverter="${3:-nao}" ate="${4:-99:99:99}" marcas="${5:-}"
+  S_TIME_FORMAT=ISO LC_ALL=C sar "$opcao" 2>/dev/null | awk -v col="$coluna" -v inv="$inverter" -v opc="$opcao" -v ate="$ate" -v marcas="$marcas" '
+    BEGIN { nm = split(marcas, mk, " ") }
+    function em_backup(h,   t, s, k) {
+      split(h, t, ":"); s = t[1] * 3600 + t[2] * 60 + t[3]
+      for (k = 1; k <= nm; k++) if (mk[k] >= s - 600 && mk[k] <= s + 300) return 1
+      return 0 }
     /^[0-9][0-9]:/ { for (i = 1; i <= NF; i++) if ($i == col) { c = i; cab = 1 } }
     cab { cab = 0; next }
-    c && /^[0-9][0-9]:[0-9][0-9]:[0-9][0-9]/ && (opc != "-u" || / all /) && $c ~ /^[0-9.]+$/ && $1 < ate {
+    c && /^[0-9][0-9]:[0-9][0-9]:[0-9][0-9]/ && (opc != "-u" || / all /) && $c ~ /^[0-9.]+$/ && $1 < ate && !em_backup($1) {
       v = $c + 0; if (inv == "sim") v = 100 - v
       s += v; n++; if (n == 1 || v > m) { m = v; t = $1 }
     }
@@ -31,12 +38,13 @@ coletar_saude() {
 
   read -r cpu_m cpu_p _ < <(sar_media_pico -u %idle sim)
   read -r iow_m iow_p _ < <(sar_media_pico -u %iowait)
-  # Pico de memória sem as amostras desta execução: o próprio backup (TAR, Drive, FTP) puxa a
-  # memória para cima e isso não é alerta (decisão de 27/10/2026). A média é a do dia todo.
+  # Pico de memória sem as amostras desta execução nem as de outro backup do dia (rotinas do
+  # próprio servidor, vistas pelo monitor): o backup puxa a memória para cima e isso não é alerta
+  # nem pico (decisões de 27/10 e 30/11/2026). A média é a do dia todo.
   local ate="00:00:00"
   [ "${INICIO:0:10}" = "$(date +%F)" ] && ate="${INICIO:11:8}"
   read -r mem_m _ _ _ < <(sar_media_pico -r %memused)
-  read -r _ mem_p _ mem_t < <(sar_media_pico -r %memused nao "$ate")
+  read -r _ mem_p _ mem_t < <(sar_media_pico -r %memused nao "$ate" "$(marcas_de_backup_hoje)")
   local mem_em=""
   [ -n "${mem_t:-}" ] && mem_em="$(date -d "$(date +%F) $mem_t" +%Y-%m-%dT%H:%M:%S%:z 2>/dev/null)"
   if [ -z "${cpu_m:-}" ] || [ -z "${mem_m:-}" ]; then

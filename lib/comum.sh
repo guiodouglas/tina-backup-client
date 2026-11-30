@@ -125,3 +125,38 @@ ids_containers() {
   [ -n "$meus" ] || { printf '%s' "$todos"; return 0; }
   grep -vxF -f <(printf '%s\n' "$meus") <<<"$todos" || true
 }
+
+# Backup em andamento neste servidor (decisão de 30/11/2026, todos os servidores): durante o
+# backup a memória sobe por causa dele, e isso não é alerta nem conta como pico. Vale o do
+# backup-client (trava backup.lock ocupada) e qualquer rotina de backup do próprio servidor
+# (dumps, envio dos dumps por FTP...), reconhecida pela linha de comando. Processos com mais de
+# 12 h não contam (um processo esquecido não pode calar a memória para sempre), nem leituras
+# (grep, cat, tail, editores...) de arquivos de backup.
+PADRAO_ROTINA_BACKUP='backup|bkp|pg_dump|mysqldump|mariadb-dump|mongodump'
+MARCAS_BACKUP="${RAIZ:-/opt/backup-client}/tmp/backup-em-andamento.txt"
+
+trava_do_backup_ocupada() {
+  local ino
+  ino="$(stat -c %i "$RAIZ/tmp/backup.lock" 2>/dev/null)" || return 1
+  awk -v i="$ino" '{ for (c = 1; c <= NF; c++) if ($c ~ /^[0-9a-f]+:[0-9a-f]+:[0-9]+$/) {
+      n = split($c, a, ":"); if (a[n] == i) f = 1 } } END { exit !f }' /proc/locks
+}
+
+# $1 (opcional): lista de processos no formato de "ps -eo etimes=,args=" (para os testes).
+rotina_de_backup_rodando() {
+  local lista="${1-$(ps -eo etimes=,args= 2>/dev/null)}"
+  printf '%s\n' "$lista" | awk -v raiz="$RAIZ/" -v pad="$PADRAO_ROTINA_BACKUP" '
+    $1 ~ /^[0-9]+$/ && $1 < 43200 {
+      cmd = $2; sub(/.*\//, "", cmd)
+      if (cmd ~ /^(grep|egrep|fgrep|zgrep|cat|zcat|tail|head|less|more|vi|vim|nano|ls|find|du|stat|file|sshd:)$/) next
+      $1 = ""; if (index($0, raiz) == 0 && tolower($0) ~ pad) f = 1 }
+    END { exit !f }'
+}
+
+backup_em_andamento() { trava_do_backup_ocupada || rotina_de_backup_rodando; }
+
+# Horários (segundos desde 00:00) de hoje em que o monitor viu backup em andamento.
+marcas_de_backup_hoje() {
+  [ -s "$MARCAS_BACKUP" ] || return 0
+  awk -v d="$(date +%F)" '$1 == d { split($2, t, ":"); printf "%d ", t[1] * 3600 + t[2] * 60 + t[3] }' "$MARCAS_BACKUP"
+}

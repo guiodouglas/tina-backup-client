@@ -30,6 +30,18 @@ inodes="$(df -Pi "${FILTRO_DF[@]}" 2>/dev/null | awk 'NR > 1 { gsub("%", "", $5)
   printf "{\"ponto\":\"%s\",\"percentual\":%s}\n", $6, $5 }' | jq -s -c . 2>/dev/null)"
 memoria="$(awk '/^MemTotal:/ {t = $2} /^MemAvailable:/ {a = $2} END { if (t) printf "%.2f", (t - a) * 100 / t }' /proc/meminfo)"
 
+# Backup em andamento (o do backup-client ou rotina do servidor): o banco não alerta memória e o
+# relatório tira esses horários do pico do dia (marcas de hoje e de ontem; o resto sai).
+em_backup=false
+if backup_em_andamento; then
+  em_backup=true
+  [ "$SIMULAR" = sim ] || date '+%F %T' >> "$MARCAS_BACKUP"
+fi
+if [ -s "$MARCAS_BACKUP" ] && [ "$SIMULAR" = nao ]; then
+  awk -v h="$(date +%F)" -v o="$(date -d yesterday +%F)" '$1 == h || $1 == o' "$MARCAS_BACKUP" > "$MARCAS_BACKUP.novo" \
+    && mv "$MARCAS_BACKUP.novo" "$MARCAS_BACKUP"
+fi
+
 # Containers: sem resposta do Docker, a lista não vai (o banco então não conclui nada sobre eles).
 containers=""
 if timeout 30 docker info >/dev/null 2>&1; then
@@ -60,9 +72,9 @@ desde=""; perdidos=0
 doc="$(jq -n -c --arg versao "$VERSAO" --arg nome "$SERVER_NAME" --arg host "$(hostname -f 2>/dev/null || hostname)" \
   --arg em "$(agora_iso)" --arg discos "${discos:-}" --arg inodes "${inodes:-}" --arg mem "${memoria:-}" \
   --arg cont "${containers:-}" --arg desde "$desde" --argjson perdidos "${perdidos:-0}" \
-  --arg boot "${ligado_desde:-}" --argjson prog "${programados:-[]}" '
+  --arg boot "${ligado_desde:-}" --argjson prog "${programados:-[]}" --argjson bkp "$em_backup" '
   {formato: 1, app_versao: $versao, servidor: {nome: $nome, hostname: $host}, coletado_em: $em,
-   reinicios_programados: $prog}
+   reinicios_programados: $prog, backup_em_andamento: $bkp}
   + (if $boot != "" then {ligado_desde: $boot} else {} end)
   + (if $desde != "" then {sem_conexao_desde: $desde, envios_perdidos: $perdidos} else {} end)
   + (if $discos != "" then {disco: ($discos | fromjson)} else {} end)
